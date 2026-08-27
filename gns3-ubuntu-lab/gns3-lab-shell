@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /run/sshd /student-files /home/student
+chown student:student /home/student /student-files
+
+# A GNS3 container is not systemd-booted, so start sshd directly.
+if [ ! -s /etc/ssh/ssh_host_ed25519_key ]; then
+    rm -f /etc/ssh/ssh_host_*
+    ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
+fi
+/usr/sbin/sshd
+
+cat <<'EOF'
+Ubuntu GNS3 lab node
+
+  Login user: student
+  Initial password: gns3
+  Persistent work: /home/student and /student-files
+  Persistent network configuration: /etc/network/interfaces
+
+Change the initial password with: passwd student
+EOF
+
+exec /bin/bash
