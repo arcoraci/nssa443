@@ -19,3 +19,7 @@ commands such as `ip addr add` are intentionally not persistent.
 
 The initial lab login is `student` with password `gns3`. Change it with
 `passwd student`. SSH host keys are generated automatically when needed.
+
+## Student file-transfer guide
+
+See [SAVING-FILES-TO-HOST.md](SAVING-FILES-TO-HOST.md).
