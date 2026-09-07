@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "ndp-start-ovs must run as root." >&2
+    exit 1
+fi
+
+RUNDIR=/var/run/openvswitch
+ETCDIR=/etc/openvswitch
+LOGDIR=/var/log/openvswitch
+DB="$ETCDIR/conf.db"
+SCHEMA=/usr/share/openvswitch/vswitch.ovsschema
+SOCK="$RUNDIR/db.sock"
+
+mkdir -p "$RUNDIR" "$ETCDIR" "$LOGDIR"
+
+# Make the GNS3-persisted directory readable/copyable by the host student user.
+# This also prevents project duplicate/export failures caused by root-only files.
+chown student:student "$ETCDIR"
+chmod 0755 "$ETCDIR"
+
+# Ubuntu ships conf.db as a symlink into /var/lib, which GNS3 does not
+# persist. Migrate an existing database before replacing that link.
+# Never copy a database while its server might be writing to it.
+if [ -L "$DB" ]; then
+    if pgrep -x ovsdb-server >/dev/null; then
+        echo "Stop OVS before migrating its database (ovs-appctl -t ovs-vswitchd exit; ovs-appctl -t ovsdb-server exit)." >&2
+        exit 1
+    fi
+    if [ -s "$DB" ]; then
+        tmp="$(mktemp "$ETCDIR/.conf.db.XXXXXX")"
+        cp -L "$DB" "$tmp"
+        ovsdb-tool db-version "$tmp" >/dev/null
+        mv -fT "$tmp" "$DB"
+    else
+        rm -- "$DB"
+    fi
+fi
+
+if [ ! -e "$DB" ]; then
+    ovsdb-tool create "$DB" "$SCHEMA"
+fi
+
+chown student:student "$DB"
+chmod 0664 "$DB"
+
+if [ -f "$RUNDIR/ovsdb-server.pid" ] && ! kill -0 "$(cat "$RUNDIR/ovsdb-server.pid")" 2>/dev/null; then
+    rm -f "$RUNDIR/ovsdb-server.pid"
+fi
+
+# A socket file can survive an unclean shutdown even when no server exists.
+if ! pgrep -x ovsdb-server >/dev/null 2>&1; then
+    rm -f "$SOCK" "$RUNDIR/ovsdb-server.pid" "$RUNDIR/ovsdb-server.ctl"
+    ovsdb-server "$DB" \
+        --remote=punix:"$SOCK" \
+        --remote=db:Open_vSwitch,Open_vSwitch,manager_options \
+        --pidfile="$RUNDIR/ovsdb-server.pid" \
+        --detach \
+        --log-file="$LOGDIR/ovsdb-server.log"
+fi
+
+for _ in $(seq 1 30); do
+    ovs-vsctl --timeout=1 --no-wait show >/dev/null 2>&1 && break
+    sleep 0.1
+done
+
+if ! ovs-vsctl --timeout=5 --no-wait show >/dev/null 2>&1; then
+    echo "Open vSwitch database socket did not start." >&2
+    exit 1
+fi
+
+ovs-vsctl --no-wait init
+
+if [ -f "$RUNDIR/ovs-vswitchd.pid" ] && ! kill -0 "$(cat "$RUNDIR/ovs-vswitchd.pid")" 2>/dev/null; then
+    rm -f "$RUNDIR/ovs-vswitchd.pid"
+fi
+
+if ! pgrep -x ovs-vswitchd >/dev/null 2>&1; then
+    rm -f "$RUNDIR/ovs-vswitchd.pid" "$RUNDIR/ovs-vswitchd.ctl"
+    ovs-vswitchd "unix:$SOCK" \
+        --pidfile="$RUNDIR/ovs-vswitchd.pid" \
+        --detach \
+        --log-file="$LOGDIR/ovs-vswitchd.log"
+fi
+
+# GNS3 may present Docker interfaces as administratively up already, but make
+# the expected appliance ports explicit on every start.
+for iface in eth0 eth1 eth2 eth3; do
+    ip link set "$iface" up 2>/dev/null || true
+done
+
+# Reassert copy-friendly ownership after the database has been opened.
+chown -R student:student "$ETCDIR"
+find "$ETCDIR" -type d -exec chmod 0755 {} \;
+find "$ETCDIR" -type f -exec chmod 0664 {} \;
+
+exit 0

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+smoke=0
+if [ "${1:-}" = "--smoke" ]; then
+    smoke=1
+fi
+
+echo "NDP Open vSwitch v1.2 - Health Check"
+echo "-------------------------------------"
+
+sudo /usr/local/sbin/ndp-start-ovs
+
+echo
+ovs-vsctl --version | head -n 1
+ovs-ofctl --version | head -n 1
+
+if pgrep -x ovsdb-server >/dev/null 2>&1; then
+    echo "PASS: ovsdb-server is running"
+else
+    echo "FAIL: ovsdb-server is not running"
+    exit 1
+fi
+
+if pgrep -x ovs-vswitchd >/dev/null 2>&1; then
+    echo "PASS: ovs-vswitchd is running"
+else
+    echo "FAIL: ovs-vswitchd is not running"
+    exit 1
+fi
+
+if sudo ovs-vsctl --timeout=5 show >/dev/null; then
+    echo "PASS: OVS database is reachable"
+else
+    echo "FAIL: OVS database is not reachable"
+    exit 1
+fi
+
+echo "Persistent database: /etc/openvswitch/conf.db"
+ls -l /etc/openvswitch/conf.db 2>/dev/null || true
+
+if [ "$smoke" -eq 1 ]; then
+    BR=ndp-smoke-br
+    echo
+    echo "Creating temporary netdev bridge..."
+
+    sudo ovs-vsctl --if-exists del-br "$BR"
+    sudo ovs-vsctl add-br "$BR" -- set bridge "$BR" datapath_type=netdev
+
+    dtype="$(sudo ovs-vsctl get bridge "$BR" datapath_type | tr -d '"')"
+    if [ "$dtype" != "netdev" ]; then
+        echo "FAIL: expected datapath_type=netdev, got: $dtype"
+        sudo ovs-vsctl --if-exists del-br "$BR"
+        exit 1
+    fi
+
+    sudo ovs-vsctl --if-exists del-br "$BR"
+    echo "PASS: Open vSwitch netdev smoke test completed"
+else
+    echo
+    echo "Run 'ndp-ovs-health --smoke' for the netdev bridge smoke test."
+fi
